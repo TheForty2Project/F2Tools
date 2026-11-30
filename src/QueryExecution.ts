@@ -180,22 +180,23 @@ export class QueryExecution
 
 
   public async GenerateReport(queryDescription: QueryDescripton): Promise<string>
-  {
-    const fromLocations = await this.ResolveFromLocations(queryDescription);
-    const rows = this.BuildReportRows(queryDescription, fromLocations);
-    this.SortRows(rows, queryDescription);
+  {    
+    let rowValues: string[][] = [this.BuildColumnHeaderRow(queryDescription), ...await this.BuildReportRows(queryDescription)];
 
-    const lines = [
-      this.BuildColumnHeaderRow(queryDescription),
-      ...rows.map(row => row.map(value => this.EscapeCsvCell(value)).join(','))
-    ];
+    var maxColLengths: number[] = new Array<number>(rowValues[0].length).fill(0);
+
+    for (let rowNo = 0; rowNo < rowValues.length; rowNo++)
+      for (let colNo = 0; colNo < rowValues[rowNo].length; colNo++)
+        maxColLengths[colNo] = Math.max(rowValues[rowNo][colNo].length, maxColLengths[colNo]);
+              
+    const lines = [...rowValues.map(row => row.map((value, col) => value.padStart(maxColLengths[col])).join(", "))];
 
     const reportHeader = new ReportHeader(this._itemManager);
     reportHeader.QueryDescription = queryDescription;
-    reportHeader.QueryDescriptionLink = queryDescription.GetF2Link(); //TODO: this is now a useless link - does not contain the parents; we'll probably need to get the QueryDescription from ItemManager (or something) to fix this
+      reportHeader.QueryDescriptionLink = queryDescription.GetF2Link(); //TODO: this is now a useless link - does not contain the parents; we'll probably need to get the QueryDescription from ItemManager (or something) to fix this
     reportHeader.CreatedAt = new Date(Date.now());
     reportHeader.CreatedBy = YamlTaskOperations.getName();
-    reportHeader.Log = ["Created at " + new Date(Date.now()).toISOString() + "; Added / Updated / Deleted: " + rows.length + " / 0 / 0"];
+    reportHeader.Log = ["Created at " + new Date(Date.now()).toISOString() + "; Added / Updated / Deleted: " + (rowValues.length - 1) + " / 0 / 0"];
     reportHeader.YamlRepresentation.AdditionalPropertiesPropertyIds = [Data.SYSTEM_CLASSES.ITEM.CREATEDBY, Data.SYSTEM_CLASSES.ITEM.CREATEDAT];
     reportHeader.YamlRepresentation.HeaderType = ItemYamlHeaderType.TypeId;
     reportHeader.YamlRepresentation.PropertyIds = [Data.F2YAML_ELEMENTS.ADDITIONAL_PROPERTIES, Data.SYSTEM_CLASSES.REPORTHEADER.QUERYDESCRIPTIONLINK, Data.SYSTEM_CLASSES.REPORTHEADER.QUERYDESCRIPTION, Data.SYSTEM_CLASSES.REPORTHEADER.LOG];
@@ -205,26 +206,28 @@ export class QueryExecution
     return report;
   }
 
-  private BuildColumnHeaderRow(queryDescription: QueryDescripton): string
+  private BuildColumnHeaderRow(queryDescription: QueryDescripton): string[]
   {
     return queryDescription.Select.map(selectItem =>
     {
       const asIndex = selectItem.indexOf(' as ');
       const columnName = asIndex >= 0 ? selectItem.substring(asIndex + 4).trim() : selectItem.trim();
       return this.EscapeCsvCell(columnName);
-    }).join(',');
+    });
   }
 
-  private BuildReportRows(queryDescription: QueryDescripton, rootItems: F2YamlWorkspaceItem[]): string[][]
+  private async BuildReportRows(queryDescription: QueryDescripton): Promise<string[][]>
   {
+    let fromLocations = await this.ResolveFromLocations(queryDescription)
+
     const rows: string[][] = [];
     const alreadyProcessedItems: Set<F2YamlWorkspaceItem> = new Set<F2YamlWorkspaceItem>();
     const selectMap = queryDescription.SelectFromPropertyIdsToColumNames;
 
-    for (const item of rootItems)
-    {
-      this.AppendItemRows(selectMap, item, queryDescription.Where, rows, alreadyProcessedItems);
-    }
+    for (const item of fromLocations)    
+      this.AppendItemRows(selectMap, item, queryDescription.Where, rows, alreadyProcessedItems);    
+
+    this.SortRows(rows, queryDescription);    
 
     return rows;
   }
@@ -411,7 +414,7 @@ export class QueryExecution
     {
       const row: string[] = [];
       for (const propertyId of selectMap.keys())
-        row.push(this.GetCellValue(item, propertyId));
+        row.push(this.EscapeCsvCell(this.GetCellValue(item, propertyId)));
       rows.push(row);
     }
     else if (matchResult === MatchResult.SkipItemAndDescendants)

@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
-import { Commands } from './Commands';
+import { Commands, LinkReplacer } from './Commands';
 import { createApplicationServices } from './Items/ItemManager';
 import { Message } from './Messaging';
-export function activate(context: vscode.ExtensionContext) {
 
+export function activate(context: vscode.ExtensionContext) 
+{
 
   const disposableForReportsWriteBack = vscode.commands.registerCommand('F2Tools.Reports.WriteBack', async () => {
     await Commands.writeBackFromReport();
@@ -58,7 +59,22 @@ export function activate(context: vscode.ExtensionContext) {
 
   const services = createApplicationServices(workspaceRoot);
 
+  //TODO: move this to createApplicationServices
+  const _linkReplacer = new LinkReplacer(services.itemManager);
+
   context.subscriptions.push(    
+    vscode.commands.registerCommand('F2Tools.F2Links.MarkToRepl', async () =>
+      {
+        await _linkReplacer.resetAndMarkToReplace();
+      }),
+    vscode.commands.registerCommand('F2Tools.F2Links.ReplaceToIdLink', async () =>
+      {
+        await _linkReplacer.replaceToIdLink();
+      }),
+    vscode.commands.registerCommand('F2Tools.F2Links.ReplaceMarked', async () =>
+      {
+        await _linkReplacer.replaceMarked();
+      }),
     vscode.commands.registerCommand('F2Tools.Reports.Execute', async () =>
       {
         await Commands.executeQuery(services.itemManager);

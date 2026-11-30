@@ -1,13 +1,15 @@
 import { OutputChannelLogger, OutputChannelLogLevel } from "../Messaging";
-import { F2YamlWorkspaceItem, ItemRepresentationType, StandardItem } from "./BasicItems";
-import { F2Link} from "./F2Link";
-import { Folder} from "./Folder";
+import { F2YamlWorkspaceItem, InvalidOperationError, ItemRepresentationType, StandardItem } from "./BasicItems";
+import { F2Link } from "./F2Link";
+import { Folder } from "./Folder";
 import { IdString } from "./IdString";
+import { ItemList } from "./ItemList";
 import * as vscode from 'vscode';
 import * as yaml from 'yaml';
 import * as path from "path";
 import * as fs from 'fs';
 import { Data } from "../Data";
+import { ItemYamlHeaderType } from "./ItemHeader";
 
 //TODO: move this somewhere else
 function removeFrom(text: string, sequence: string): string
@@ -26,7 +28,7 @@ export function createApplicationServices(
   workspaceRoot: string,
 ): IApplicationServices
 {
-  const yamlSerializer = new YamlSerializer(); 
+  const yamlSerializer = new YamlSerializer();
 
   const itemRepository = new FileItemRepository(
     workspaceRoot,
@@ -47,16 +49,30 @@ export function createApplicationServices(
 
 export interface IItemRepository
 {
-  tryLoad(link: F2Link): Promise<F2YamlWorkspaceItem | undefined>;
+  get workspaceRoot(): string;
+  getRootWorkspaceItem(): Promise<F2YamlWorkspaceItem>;
+  tryGetItem(link: F2Link): Promise<F2YamlWorkspaceItem | undefined>;
+  tryGetItemAtOffset(fsPath: string, offset: number): Promise<F2YamlWorkspaceItem | undefined>;
   save(link: F2Link, item: F2YamlWorkspaceItem): Promise<void>;
 }
 
 export class FileItemRepository implements IItemRepository
 {
+  public get workspaceRoot(): string { return this._workspaceRoot; }
+
+
+  public async getRootWorkspaceItem(): Promise<F2YamlWorkspaceItem>
+  {
+    if (this._workspace === undefined)
+      this._workspace = await this.ResolveItemFromFolder(this._workspaceRoot);
+
+    return this._workspace;
+  }
+
   private _ignorePaths: string[];
 
   constructor(
-    private readonly _workspaceRoot: string,    
+    private readonly _workspaceRoot: string,
     private readonly yamlSerializer: IYamlSerializer
   )
   {
@@ -95,7 +111,7 @@ export class FileItemRepository implements IItemRepository
           return foundItem;
       }
       return undefined;
-    }    
+    }
 
     if (this.shouldPathBeIgnored(uri.fsPath))
       return;
@@ -108,8 +124,8 @@ export class FileItemRepository implements IItemRepository
       if (OutputChannelLogger.LogLevel >= OutputChannelLogLevel.Debug)
         OutputChannelLogger.logDebug("File marked to be needing reload: " + foundItem.YamlRepresentation.WSRelativePath);
     }
-    else    
-      OutputChannelLogger.logWarning("Can't find Item for reload: " + uri.fsPath);    
+    else
+      OutputChannelLogger.logWarning("Can't find Item for reload: " + uri.fsPath);
   }
 
   //Plan with caching and fix:
@@ -130,15 +146,15 @@ export class FileItemRepository implements IItemRepository
   private _workspace?: F2YamlWorkspaceItem;
   private _fsWatcher: vscode.FileSystemWatcher;
 
-  async tryLoad(link: F2Link): Promise<F2YamlWorkspaceItem | undefined>
+  async tryGetFileItem(filePathLink: F2Link): Promise<F2YamlWorkspaceItem | undefined>
   {
     const reloadIfNeeded = async (item: F2YamlWorkspaceItem): Promise<F2YamlWorkspaceItem | undefined> => 
     {
       if (item.YamlRepresentation.RepresentationType === ItemRepresentationType.File)
       {
-        if (item.YamlRepresentation.NeedsReload)        
-          return this.ResolveItemFromFile(path.join(this._workspaceRoot, item.YamlRepresentation.WSRelativePath), item);        
-        else          
+        if (item.YamlRepresentation.NeedsReload)
+          return this.ResolveItemFromFile(path.join(this._workspaceRoot, item.YamlRepresentation.WSRelativePath), item);
+        else
           return item;
       }
       else if (item.YamlRepresentation.RepresentationType === ItemRepresentationType.Folder)
@@ -160,30 +176,89 @@ export class FileItemRepository implements IItemRepository
       }
       else return item;
     }
-    
+
+    if (!filePathLink.IsPathLink())
+      throw new InvalidOperationError("The link must be a path link.");
+
+    if (filePathLink.FilePathParts.length === 0)
+      return;
+
+
+    let fileOrFolder: F2YamlWorkspaceItem | undefined = (await this.getRootWorkspaceItem()).TryGetValue(filePathLink) as F2YamlWorkspaceItem | undefined;
+
+    if (fileOrFolder)
+      return await reloadIfNeeded(fileOrFolder);
+
+    return undefined;
+
+  }
+
+  public async tryGetItemAtOffset(filePath: string, offset: number, deepestItemWithHeader: boolean = true): Promise<F2YamlWorkspaceItem | undefined>
+  {
+    var fsLink = F2Link.CreateFromPath(filePath, this.workspaceRoot);
+
+    var fileItem = await this.tryGetFileItem(fsLink);
+    if (!fileItem)
+      return undefined;
+
+    let deepestItem: F2YamlWorkspaceItem | undefined;
+    let deepestDepth = -1;
+    let smallestRange = Infinity;
+    const findItemAtOffset = (item: F2YamlWorkspaceItem, depth: number): void =>
+    {
+      const range = item.YamlRepresentation.DocumentRange;
+      if (range && (offset < range.Start || offset >= range.NodeEnd))
+        return;
+
+      if (range && (depth > deepestDepth || (depth === deepestDepth && range.NodeEnd - range.Start < smallestRange)))
+      {
+        deepestItem = item;
+        deepestDepth = depth;
+        smallestRange = range.NodeEnd - range.Start;
+      }
+
+      for (const child of item.Children)
+        if (child instanceof F2YamlWorkspaceItem)
+          findItemAtOffset(child, depth + 1);
+
+      for (const value of item.PropertyValuesById.values())
+      {
+        if (value instanceof F2YamlWorkspaceItem)
+          findItemAtOffset(value, depth + 1);
+        else if (value instanceof ItemList)
+          for (const child of value)
+            if (child instanceof F2YamlWorkspaceItem)
+              findItemAtOffset(child, depth + 1);
+      }
+    };
+
+    findItemAtOffset(fileItem, 0);
+
+    if (deepestItemWithHeader && deepestItem)
+    {
+      while (deepestItem.Header.HeaderType === ItemYamlHeaderType.None)
+      {
+        if (deepestItem.BelongsToItem)
+          deepestItem = deepestItem.BelongsToItem;
+        else return undefined;
+      }
+    }
+
+    return deepestItem;
+  }
+
+  public async tryGetItem(link: F2Link): Promise<F2YamlWorkspaceItem | undefined>
+  {
     if (link.FilePathParts.length === 0)
       return;
 
-    if (this._workspace === undefined)
-    {
-      this._workspace = await this.ResolveItemFromFolder(this._workspaceRoot);
-      // if (this._workspace === undefined)
-      //   throw new Error("Can't load workspace: " + this._workspaceRoot);
-    }
+    let f2LinkToFile = F2Link.CreateFromParts([...link.FilePathParts], [], false);
+    let fileItem = await this.tryGetFileItem(f2LinkToFile);
+    if (fileItem === undefined) //i.e. the file got deleted
+      throw new Error("Can't re-load file/folder - did the file get deleted?: " + f2LinkToFile);
 
-    let f2LinkToFile = F2Link.CreateFromParts([...link.FilePathParts], []);
-    let fileOrFolder: F2YamlWorkspaceItem | undefined = this._workspace.TryGetValue(f2LinkToFile) as F2YamlWorkspaceItem | undefined;
+    return fileItem.TryGetValue(F2Link.CreateFromParts([], [...link.YamlPathParts], link.isLocalLink)) as F2YamlWorkspaceItem | undefined;
 
-    if (fileOrFolder)    
-    {      
-      let reloadedItem = await reloadIfNeeded(fileOrFolder);
-      if (reloadedItem === undefined) //i.e. the file got deleted
-        throw new Error("Can't re-load file/folder: " + f2LinkToFile);
-
-      return reloadedItem.TryGetValue(F2Link.CreateFromParts([], [...link.YamlPathParts])) as F2YamlWorkspaceItem | undefined;
-    }
-
-    return undefined;
   }
 
   save(link: F2Link, item: F2YamlWorkspaceItem): Promise<void>
@@ -224,7 +299,7 @@ export class FileItemRepository implements IItemRepository
   //   {
   //     OutputChannelLogger.logWarning(`Unable to resolve link ${link.toString()}: ${String(err?.message ?? err)}`);
   //   }
- 
+
   //   return;
   // }
 
@@ -240,17 +315,17 @@ export class FileItemRepository implements IItemRepository
     folder.YamlRepresentation.WSRelativePath = path.relative(this._workspaceRoot, folderPath);
     folder.YamlRepresentation.RepresentationType = ItemRepresentationType.Folder;
 
-    const fsEntries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(folderPath));    
+    const fsEntries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(folderPath));
     for (const [name, type] of fsEntries)
     {
       const childPath = path.join(folderPath, name);
 
       if (this.shouldPathBeIgnored(childPath))
       {
-        OutputChannelLogger.logDebug("Skipping folder: " + childPath);  
+        OutputChannelLogger.logDebug("Skipping folder: " + childPath);
         continue;
       }
-      
+
       if ((type & vscode.FileType.Directory) !== 0)
       {
         const nestedFolder = await this.ResolveItemFromFolder(childPath);
@@ -283,16 +358,16 @@ export class FileItemRepository implements IItemRepository
         OutputChannelLogger.logInfo(`Skipping non-item yaml file: ${filePath}`);
         return undefined;
       }
-      
+
       if (item === undefined)
         item = new F2YamlWorkspaceItem();
-      else 
+      else
         item.Reset();
 
       await item.ImportFromYamlNode(rootNode as yaml.YAMLMap | yaml.Pair<yaml.Scalar, yaml.Node>);
       const fileNameWoExt = path.parse(filePath).name;
       item.SetPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.ID, IdString.GenerateFromString(fileNameWoExt).Value);
-      item.SetPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY, fileNameWoExt);      
+      item.SetPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY, fileNameWoExt);
       item.YamlRepresentation.WSRelativePath = path.relative(this._workspaceRoot, filePath);
       item.YamlRepresentation.RepresentationType = ItemRepresentationType.File;
       return item;
@@ -327,7 +402,10 @@ export class YamlSerializer implements IYamlSerializer
 
 export interface IItemManager
 {
+  getRootWorkspaceItem(): Promise<F2YamlWorkspaceItem>;
+  get workspaceRoot(): string;
   tryGetItem(f2Link: F2Link): Promise<F2YamlWorkspaceItem | undefined>;
+  tryGetItemAtOffset(fsPath: string, offset: number): Promise<F2YamlWorkspaceItem | undefined>;
 
   // updateItem(filePath: string,
   //   modify: (item: F2YamlWorkspaceItem) => void,
@@ -336,14 +414,22 @@ export interface IItemManager
 
 export class ItemManager implements IItemManager
 {
+  public get workspaceRoot(): string { return this.repository.workspaceRoot; }
+  public async getRootWorkspaceItem(): Promise<F2YamlWorkspaceItem> { return this.repository.getRootWorkspaceItem();}
+
   constructor(
     private readonly repository: IItemRepository,
     private readonly yaml: IYamlSerializer,
   ) { }
 
+  async tryGetItemAtOffset(fsPath: string, offset: number): Promise<F2YamlWorkspaceItem | undefined>
+  {
+    return await this.repository.tryGetItemAtOffset(fsPath, offset);
+  }
+
   async tryGetItem(f2Link: F2Link): Promise<F2YamlWorkspaceItem | undefined>
   {
-    return await this.repository.tryLoad(f2Link);
+    return await this.repository.tryGetItem(f2Link);
   }
 
   // async updateItem(

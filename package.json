@@ -3,7 +3,7 @@
   "displayName": "F2Tools",
   "description": "",
   "publisher": "TF2P",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/TheForty2Project/F2Tools/"
@@ -18,6 +18,18 @@
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
+      {
+        "command": "F2Tools.F2Links.MarkToRepl",
+        "title": "F2Tools.F2Links.MarkToRepl: Mark f2links pointing to this key to be replaced"
+      },
+      {
+        "command": "F2Tools.F2Links.ReplaceMarked",
+        "title": "F2Tools.F2Links.ReplaceMarked: Replace marked f2links to point to this key"
+      },
+      {
+        "command": "F2Tools.F2Links.ReplaceToIdLink",
+        "title": "F2Tools.F2Links.ReplaceToIdLink: Replace marked f2links to point to this key with IdLinks"
+      },
       {
         "command": "F2Tools.Reports.Execute",
         "title": "F2Tools.Reports.Execute: Execute query"

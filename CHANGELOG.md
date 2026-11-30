@@ -12,6 +12,14 @@ and this project partially adheres to [Semantic Versioning](https://semver.org/s
 
 ---------------
 
+
+## 3.4.0
+
+### Features:
+
+  - Proper alignment in CSV Report generation
+
+
 ## 3.3.0
 
 ### Features:

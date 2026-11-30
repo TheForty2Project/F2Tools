@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Extension",
+      "name": "Run Extension (Management.Public)",
       "type": "extensionHost",
       "request": "launch",
       "args": [
@@ -24,6 +24,26 @@
         "${workspaceFolder}/out/**/*.js"
       ],
       "preLaunchTask": "${defaultBuildTask}"
-    }
+    },
+    {
+      "name": "Run Extension (TestMaterial)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--disable-extensions",
+        "${workspaceFolder}/Management.Public/CurrentWork/Bobi/TestMaterial",
+        "--extensionDevelopmentPath=${workspaceFolder}",
+      ],
+      "smartStep": true,
+      "skipFiles": [
+        "<node_internals>/**",
+        "**/.vscode/extensions/github.copilot*/**",
+        "**/.vscode/extensions/github.copilot-chat*/**"
+      ],
+      "outFiles": [
+        "${workspaceFolder}/out/**/*.js"
+      ],
+      "preLaunchTask": "${defaultBuildTask}"
+    }    
   ]
 }

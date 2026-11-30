@@ -12,13 +12,207 @@ import { Data } from "./Data";
 import { CSVOperations } from "./CSV-Operations";
 import { QueryExecution } from "./QueryExecution";
 import path from "path";
-import { F2Link } from "./Items/F2Link";
+import { readFileSync } from "fs";
+import { F2Link, YamlPathPart } from "./Items/F2Link";
 import { IItemManager } from "./Items/ItemManager";
 import { QueryDescripton } from "./Items/QueryDescripton";
+import { F2YamlWorkspaceItem, InvalidOperationError, ItemRepresentationType, LinkTypePreference } from "./Items/BasicItems";
 
+
+class LinkInformation
+{
+  public constructor(
+    private _linkText: string,
+    private _filePath: string,
+    private _yamlPathPartsInsideItem: YamlPathPart[]
+  ) { };
+
+  public get linkText(): string { return this._linkText; }
+
+  public get filePath(): string { return this._filePath; }
+  public get yamlPathPartsInsideItem(): YamlPathPart[] { return this._yamlPathPartsInsideItem; }
+
+  public toString(): string
+  {
+    return this._linkText + " in file " + this._filePath + "; yamlPathParts inside: " + this._yamlPathPartsInsideItem.join(".");
+  }
+
+}
+
+export class LinkReplacer
+{
+  public constructor(private _itemManager: IItemManager) { }
+
+  private _foundLinks: LinkInformation[] = [];
+
+  public async replaceMarked()
+  {
+    throw new Error('Method not implemented.');
+  }
+
+  private async getItemUnderTheCursor(): Promise<F2YamlWorkspaceItem | undefined>
+  {
+    const activeDoc = VsCodeUtils.getActiveDoc();
+    const offset = activeDoc.offsetAt(VsCodeUtils.getCursorPosition());
+    return await this._itemManager.tryGetItemAtOffset(activeDoc.fileName, offset);        
+  }
+
+  public async replaceToIdLink()
+  {
+    const itemInQuestion = await this.getItemUnderTheCursor();
+
+    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType !== ItemRepresentationType.Node)
+    {
+      Message.err("Can't find a (non-file) Item under the current cursor position.");
+      return;
+    }
+
+    if (this._foundLinks.length === 0)
+    {
+      Message.err("No links are marked to be replaced - the F2Tools.F2Links.MarkToRepl should be issued first.");
+      return;
+    }
+
+    const newLinkToItem = itemInQuestion.GetF2Link(LinkTypePreference.Id);
+
+    for (const linkInfo of this._foundLinks)
+    {
+      let newLinkText: string = F2Link.AppendPartsToLink(newLinkToItem, linkInfo.yamlPathPartsInsideItem).toString();
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(linkInfo.filePath));
+      const offset = document.getText().indexOf(linkInfo.linkText);
+      if (offset === -1)
+        continue;
+
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(document.uri, new vscode.Range(
+        document.positionAt(offset),
+        document.positionAt(offset + linkInfo.linkText.length)
+      ), newLinkText);
+      if (!await vscode.workspace.applyEdit(edit))
+        throw new Error("Failed to replace link in " + linkInfo.filePath);
+      if (!await document.save())
+        throw new Error("Failed to save " + linkInfo.filePath);
+    }
+  }
+
+  public async resetAndMarkToReplace()
+  {
+    let itemInQuestion = await this.getItemUnderTheCursor();
+
+    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType !== ItemRepresentationType.Node)
+    {
+      Message.err("Can't find a (non-file) Item under the current cursor position.");
+      return;
+    }
+
+    let rootItem = await this._itemManager.getRootWorkspaceItem();
+
+    this._foundLinks = LinkReplacer.discoverLinksToItem(itemInQuestion, rootItem, this._itemManager.workspaceRoot);
+        
+    Message.info("Found " + this._foundLinks.length + " F2Links.\nIssue one of the F2Tools.F2Links.Replace* commands when done.");
+    OutputChannelLogger.logInfo("Links found:\n" + this._foundLinks.join('\n'));
+  }
+
+  static discoverLinksToItem(itemInQuestion: F2YamlWorkspaceItem, rootItem: F2YamlWorkspaceItem, workspaceRootPath: string): LinkInformation[]
+  {
+    const results: LinkInformation[] = [];
+    //const filePathsInWorkspace: string[] = [];
+    const fileItems: F2YamlWorkspaceItem[] = [];
+    const collectFiles = (item: F2YamlWorkspaceItem): void =>
+    {
+      if (item.YamlRepresentation.RepresentationType === ItemRepresentationType.File)
+      {
+        //filePathsInWorkspace.push(path.join(workspaceRootPath, item.YamlRepresentation.WSRelativePath));
+        fileItems.push(item);
+      }
+      else
+      {
+        for (const child of item.Children)
+          if (child instanceof F2YamlWorkspaceItem)
+            collectFiles(child);
+      }
+    };
+
+    collectFiles(rootItem);
+
+    let filePathToItemInQuestion = itemInQuestion.GetContainingFileWsRelativePath();
+    if (filePathToItemInQuestion === undefined)
+      throw new InvalidOperationError();
+
+    filePathToItemInQuestion = filePathToItemInQuestion.slice(
+      0, filePathToItemInQuestion.length - path.extname(filePathToItemInQuestion).length
+    );
+
+    for (let fileItem of fileItems)
+    {
+      const filePath = path.join(workspaceRootPath, fileItem.YamlRepresentation.WSRelativePath);
+      const content = readFileSync(filePath, 'utf8');
+      let start = content.indexOf('-->');
+      while (start !== -1)
+      {
+        const nextStart = content.indexOf('-->', start + 3);
+        let end = content.indexOf('<', start + 3);
+
+        while (end !== -1 && (nextStart === -1 || end < nextStart))
+        {
+          if (content[end - 1] === '.')
+          {
+            end = content.indexOf('<', end + 1);
+            continue;
+          }
+          const linkText = content.slice(start, end + 1);
+          const link = F2Link.TryParseStringOrGetError(linkText);
+          if (link instanceof F2Link)
+          {
+            if (link.isLocalLink)
+              OutputChannelLogger.logDebug("Found local link - skipping for now.:" + link.toString());
+            else if (link.FilePathString === filePathToItemInQuestion)       
+            {
+              let yamlPathPartsInsideItem = this.getYamlPathPartsInsideItemIfLinkPointsToIt(link, itemInQuestion, rootItem, fileItem);
+              if (yamlPathPartsInsideItem)
+              {
+                results.push(new LinkInformation(linkText, filePath, yamlPathPartsInsideItem));
+              }
+            }
+            break; 
+          }
+          end = content.indexOf('<', end + 1);
+        }
+        start = nextStart;
+      }
+    }
+
+    return results;
+  }
+
+  private static getYamlPathPartsInsideItemIfLinkPointsToIt(link: F2Link, itemInQuestion: F2YamlWorkspaceItem,
+    rootItem: F2YamlWorkspaceItem, sourceFileItem: F2YamlWorkspaceItem): YamlPathPart[] | undefined
+  {
+    const fileItem = link.FilePathParts.length === 0
+      ? sourceFileItem
+      : rootItem.TryGetValue(link.GetPathLink());
+    if (!(fileItem instanceof F2YamlWorkspaceItem))
+      return;
+
+    try
+    {
+      for (let length = link.YamlPathParts.length; length >= 0; length--)
+      {
+        if (fileItem.TryGetValue(F2Link.CreateFromParts([], link.YamlPathParts.slice(0, length), link.isLocalLink)) === itemInQuestion)
+          return link.YamlPathParts.slice(length);
+      }
+    }
+    catch
+    {
+      return;
+    }
+    return;
+  }
+}
 
 export class Commands
 {
+
   public static async executeQuery(itemManager: IItemManager)
   {
     const queryExecution = new QueryExecution(itemManager);
@@ -80,12 +274,12 @@ export class Commands
   static async loadAllFilesFromWS(itemManager: IItemManager)
   {
     let start = performance.now();
-    let item = await itemManager.tryGetItem(F2Link.CreateFromParts([], []));
+    let item = await itemManager.tryGetItem(F2Link.Empty);
 
     OutputChannelLogger.logInfo(`Parsing 1st round took ${(performance.now() - start).toFixed(4)} ms`);
 
     start = performance.now();
-    item = await itemManager.tryGetItem(F2Link.CreateFromParts([], []));
+    item = await itemManager.tryGetItem(F2Link.Empty);
 
     OutputChannelLogger.logInfo(`Parsing 2nd round took ${(performance.now() - start).toFixed(4)} ms`);
 

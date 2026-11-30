@@ -32,7 +32,7 @@ export class Data
       MEMBERS: ["0-Zero", "1-VeryLow", "2-Low", "3-Average", "4-High", "5-VeryHigh", "6-Extreme", "7-OMG"]
     },
     BUG_STATUS: {
-      ID: "BugStatus",
+      ID: "Status",
       TYPEIDS: ["Bug"],
       MEMBERS: ["New", "Accepted", "Rejected", "Fixing", "Fixed", "Retesting", "RetestFail", "RetestSuccess", "Closed", "OnHold"]
     },

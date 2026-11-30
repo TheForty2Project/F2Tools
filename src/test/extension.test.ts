@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import { F2Link } from '../Items/F2Link';
-import { F2YamlWorkspaceItem, LinkTypePreference, StandardItem, YamlNodeKind, YamlStringStyle } from '../Items/BasicItems';
+import { F2YamlRange, F2YamlWorkspaceItem, LinkTypePreference, StandardItem, YamlNodeKind, YamlStringStyle } from '../Items/BasicItems';
+import { FileItemRepository } from '../Items/ItemManager';
 import { ItemYamlHeaderType } from '../Items/ItemHeader';
 import { ItemList } from '../Items/ItemList';
 import * as yaml from 'yaml';
@@ -12,6 +13,42 @@ import * as vscode from 'vscode';
 
 suite('Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
+
+	test('Offset lookup selects nested headers, properties and list items', async () => {
+		const source = '.Parent:\n  .Child:\n    .Leaf:\n      Summary: deepest\n  Single:\n    Summary: property\n    Entries:\n      - Summary: list item\n  .Empty:\n';
+		const root = await new F2YamlWorkspaceItem().ImportFromYamlNode(yaml.parseDocument(source).contents as yaml.YAMLMap);
+		const parent = root.Children.Items[0];
+		const child = parent.Children.Items[0];
+		const leaf = child.Children.Items[0];
+		const single = parent.TryGetPropertyValue('Single') as F2YamlWorkspaceItem;
+		const listItem = (single.TryGetPropertyValue('Entries') as ItemList).Items[0];
+		const empty = parent.Children.Items[1];
+		const repository = Object.create(FileItemRepository.prototype) as FileItemRepository;
+		repository.tryGetFileItem = async () => root;
+
+		for (const [text, expected] of [
+			['.Parent', parent], ['.Child', child], ['.Leaf', leaf], ['deepest', leaf],
+			['property', single], ['list item', listItem], ['.Empty', empty]
+		] as const) {
+			assert.strictEqual(await repository.tryGetItemAtOffset('test.yaml', source.indexOf(text)), expected, text);
+		}
+		assert.strictEqual(await repository.tryGetItemAtOffset('test.yaml', source.length), undefined);
+	});
+
+	test('Offset lookup compares matching branches by depth', async () => {
+		const root = new F2YamlWorkspaceItem();
+		const earlier = new F2YamlWorkspaceItem();
+		const later = new F2YamlWorkspaceItem();
+		const deepest = new F2YamlWorkspaceItem();
+		for (const item of [root, earlier, later, deepest])
+			item.YamlRepresentation.DocumentRange = new F2YamlRange(0, 100, 100);
+		root.Children.Add(earlier);
+		root.Children.Add(later);
+		later.Children.Add(deepest);
+		const repository = Object.create(FileItemRepository.prototype) as FileItemRepository;
+		repository.tryGetFileItem = async () => root;
+		assert.strictEqual(await repository.tryGetItemAtOffset('test.yaml', 50), deepest);
+	});
 
 	test('Sample test', () => {
 		assert.strictEqual(-1, [1, 2, 3].indexOf(5));

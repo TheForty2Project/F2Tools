@@ -20,7 +20,7 @@ export type F2YamlWorkspaceItemPropertyValue =
   | ItemList
   | NotParsedYaml
   | null;
-  
+
 export type ItemOrF2Link = F2YamlWorkspaceItem | F2Link;
 
 function isNullOrEmpty(value: string | null | undefined): boolean
@@ -106,7 +106,7 @@ export class CaseNotImplementedError extends Error
 export class NotParsedYaml
 {
   constructor(public readonly yamlNode: yaml.Node | yaml.Pair<unknown, unknown>) 
-  { 
+  {
     // if (OutputChannelLogger.LogLevel ?? OutputChannelLogLevel.None >= OutputChannelLogLevel.Debug) 
     //   OutputChannelLogger.logDebug("NotParsedYaml created. Contents (JSON): " + yaml.stringify(this.yamlNode))
   }
@@ -211,7 +211,7 @@ export class YamlRepresentationDescriptor
   public PropertyIds: string[] = [];
   public RenderDefaultListPropertyId: boolean = true;
   public PropertyRenderingById = new Map<string, YamlPropertyRenderingDescriptor>();
-  public NeedsReload: boolean = false;  
+  public NeedsReload: boolean = false;
 }
 
 export class InvalidOperationError extends Error
@@ -307,7 +307,7 @@ export class F2YamlWorkspaceItem
   public BelongsToItem?: F2YamlWorkspaceItem;
   public BelongsToProperty?: string;
   public readonly InItemLists = new Set<ItemList>();
-  public YamlRepresentation = new YamlRepresentationDescriptor();  
+  public YamlRepresentation = new YamlRepresentationDescriptor();
 
   public get TypeId(): string
   {
@@ -318,7 +318,7 @@ export class F2YamlWorkspaceItem
   {
     this.SetPropertyValue(Data.F2YAML_ELEMENTS.PROPERTY_TYPE, value);
   }
-
+ 
   public get CreatedBy(): string
   {
     return this.GetStringPropertyValue("CreatedBy") ?? "";
@@ -346,12 +346,15 @@ export class F2YamlWorkspaceItem
     this.F2LinkCache.clear();
     this.Header = ItemHeader.Empty;
     this.PropertyValuesById.clear();
-    this.YamlRepresentation = new YamlRepresentationDescriptor();    
+    this.YamlRepresentation = new YamlRepresentationDescriptor();
   }
 
 
   public TryGetValue(f2Link: F2Link): F2YamlWorkspaceItemPropertyValue | undefined
   {
+    if (f2Link.isLocalLink)
+      throw new InvalidOperationError();
+
     const doesItemMatchPart = (item: F2YamlWorkspaceItem, part: ItemIdentiferPart): boolean =>
     {
       if (part.NumberSuffix)
@@ -359,11 +362,15 @@ export class F2YamlWorkspaceItem
 
       if (part instanceof ItemIdPart)
       {
-        return item.GetStringPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.ID) === part.ItemId;
+        return item.GetStringPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.ID) === part.ItemId || item.Header.Id === part.ItemId
       }
       else if (part instanceof SummaryPart)
       {
-        return item.GetStringPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY) === part.Summary;
+        let summaryInProperty = item.GetStringPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY);
+
+        return summaryInProperty === part.Summary || item.Header.Summary === part.Summary
+          || summaryInProperty === undefined && item.Header.Summary === undefined && item.GetStringPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.ID) === part.Summary;
+
       }
       else if (part instanceof TypeIdPart)
       {
@@ -378,20 +385,20 @@ export class F2YamlWorkspaceItem
       if (this.YamlRepresentation.RepresentationType === ItemRepresentationType.Folder)
       {
         for (let item of this.Children)
-        {          
+        {
           if (!(item instanceof F2YamlWorkspaceItem)) //this actually shouldn't happen - a Folder should not be able to contain F2Links as a child          
             continue;
-          
 
-          let fileName: string = path.basename(item.YamlRepresentation.WSRelativePath).toLowerCase();          
+
+          let fileName: string = path.basename(item.YamlRepresentation.WSRelativePath).toLowerCase();
           let f2LinkFirstPathName = f2Link.FilePathParts[0].toLowerCase();
-          if (f2LinkFirstPathName === fileName 
-            || f2LinkFirstPathName + ".yml" === fileName 
+          if (f2LinkFirstPathName === fileName
+            || f2LinkFirstPathName + ".yml" === fileName
             || f2LinkFirstPathName + ".yaml" === fileName)
           {
             if (f2Link.FilePathParts.length === 1)
               return item;
-            else return item.TryGetValue(F2Link.CreateFromParts(f2Link.FilePathParts.slice(1), [...f2Link.YamlPathParts]));
+            else return item.TryGetValue(F2Link.CreateFromParts(f2Link.FilePathParts.slice(1), [...f2Link.YamlPathParts], false));
           }
         }
       }
@@ -414,7 +421,7 @@ export class F2YamlWorkspaceItem
               let nextPart = f2Link.YamlPathParts[1];
               if (nextPart instanceof PropertyIdPart)
               {
-                return value.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1)))
+                return value.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1), false))
               }
               else if (nextPart instanceof ItemIdentiferPart)
               {
@@ -422,7 +429,7 @@ export class F2YamlWorkspaceItem
                 {
                   if (f2Link.YamlPathParts.length === 2)
                     return value;
-                  else return value.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(2)));
+                  else return value.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(2), false));
                 }
               }
               throw new CaseNotImplementedError();
@@ -439,7 +446,7 @@ export class F2YamlWorkspaceItem
               for (const item of value.Items)
               {
                 if (doesItemMatchPart(item, itemIdentifierPart))
-                  return item.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1)));
+                  return item.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1), false));
               }
             }
 
@@ -456,15 +463,16 @@ export class F2YamlWorkspaceItem
             if (f2Link.YamlPathParts.length === 1)
               return child;
 
-            return child.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1)));
+            return child.TryGetValue(F2Link.CreateFromParts([], f2Link.YamlPathParts.slice(1), false));
           }
       }
     }
+
     else
       return this;
 
-    if (OutputChannelLogger.LogLevel && OutputChannelLogger.LogLevel >= OutputChannelLogLevel.Debug)
-      OutputChannelLogger.logDebug("Can't find link target: this.GetF2Link: " + this.GetF2Link() + " f2Link: " + f2Link.toString());
+    // if (OutputChannelLogger.LogLevel && OutputChannelLogger.LogLevel >= OutputChannelLogLevel.Debug)
+    //   OutputChannelLogger.logDebug("Can't find link target: this.GetF2Link: " + this.GetF2Link() + " f2Link: " + f2Link.toString());
 
     return undefined;
   }
@@ -572,8 +580,11 @@ export class F2YamlWorkspaceItem
   {
     const nodeRange = itemYamlNode instanceof yaml.YAMLMap
       ? itemYamlNode.range ?? undefined
-      : itemYamlNode.value?.range ?? undefined;
-    this.YamlRepresentation.DocumentRange = F2YamlRange.FromYamlRange(nodeRange as [number, number, number] | [number, number] | undefined);
+      : itemYamlNode.value?.range ?? itemYamlNode.key.range ?? undefined;
+    const start = itemYamlNode instanceof yaml.Pair ? itemYamlNode.key.range?.[0] : undefined;
+    this.YamlRepresentation.DocumentRange = nodeRange
+      ? new F2YamlRange(start ?? nodeRange[0], nodeRange[1], nodeRange[2] ?? nodeRange[1])
+      : undefined;
     this.YamlRepresentation.HeaderType = itemYamlNode instanceof yaml.Pair
       ? header.HeaderType
       : ItemYamlHeaderType.None;
@@ -723,7 +734,7 @@ export class F2YamlWorkspaceItem
     if (yamlNode instanceof yaml.YAMLMap || yamlNode instanceof yaml.Pair)
     {
       if (F2YamlWorkspaceItem.IsItemYaml(yamlNode))
-      {        
+      {
         let item = new F2YamlWorkspaceItem();
         item.BelongsToItem = parentItem;
         item.BelongsToProperty = parentProperty;
@@ -745,18 +756,18 @@ export class F2YamlWorkspaceItem
     return ValidationResult.Success();
   }
 
-  public GetContainingFilePath(): string | undefined
+  public GetContainingFileWsRelativePath(): string | undefined
   {
-    if (this.YamlRepresentation.RepresentationType === ItemRepresentationType.File)
+    if (this.YamlRepresentation.RepresentationType !== ItemRepresentationType.Node)
       return this.YamlRepresentation.WSRelativePath;
     else if (this.BelongsToItem)
-      return this.BelongsToItem.GetContainingFilePath();
-    else   
+      return this.BelongsToItem.GetContainingFileWsRelativePath();
+    else
       return undefined;
   }
-  
+
   public async ImportFromYamlNode(itemYamlNode: yaml.YAMLMap | yaml.Pair<yaml.Scalar, yaml.Node>, processedPropertyIds: string[] = []): Promise<F2YamlWorkspaceItem> 
-  {    
+  {
     let yamlMap: yaml.YAMLMap | undefined;
 
     if (itemYamlNode instanceof yaml.Pair)
@@ -830,7 +841,7 @@ export class F2YamlWorkspaceItem
           || propertyId === Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY && this.Header.HeaderType === ItemYamlHeaderType.Summary && propertyValue !== this.Header.Summary
           || propertyId === Data.F2YAML_ELEMENTS.PROPERTY_TYPE && this.Header.HeaderType === ItemYamlHeaderType.TypeId && propertyValue !== this.Header.TypeId)
         {
-          OutputChannelLogger.logWarning(new ItemParsingError(ItemParsingErrorType.IdSummaryHeaderCantBeFilledAll, propertyId + ": " + propertyValue + " !== " + this.Header.toString() + "; File: " + this.GetContainingFilePath() + "; Position: " + this.YamlRepresentation.DocumentRange).message);
+          OutputChannelLogger.logWarning(new ItemParsingError(ItemParsingErrorType.IdSummaryHeaderCantBeFilledAll, propertyId + ": " + propertyValue + " !== " + this.Header.toString() + "; File: " + this.GetContainingFileWsRelativePath() + "; Position: " + this.YamlRepresentation.DocumentRange).message);
           continue;
         }
 
@@ -1027,7 +1038,7 @@ export class F2YamlWorkspaceItem
       if (this.YamlRepresentation.RepresentationType === ItemRepresentationType.File)
         fileName = fileName.replace(/\.(yml|yaml)$/i, '');
 
-      result = F2Link.AppendPartToLink(result, fileName);
+      result = F2Link.AppendPartsToLink(result, [fileName]);
     }
     else
     {
@@ -1040,17 +1051,17 @@ export class F2YamlWorkspaceItem
           const isItemList = parentPropertyValue instanceof ItemList;
           const shouldRenderProperty = !isItemList || this.BelongsToItem.YamlRepresentation.RenderDefaultListPropertyId || this.BelongsToProperty !== 'Items';
           if (shouldRenderProperty)
-            result = F2Link.AppendPartToLink(result, new PropertyIdPart(this.BelongsToProperty));
+            result = F2Link.AppendPartsToLink(result, [new PropertyIdPart(this.BelongsToProperty)]);
 
           if (isItemList)
-            result = F2Link.AppendPartToLink(result, createItemIdentifierPart(this, linkTypePreference));
+            result = F2Link.AppendPartsToLink(result, [createItemIdentifierPart(this, linkTypePreference)]);
         }
         else
-          result = F2Link.AppendPartToLink(result, createItemIdentifierPart(this, linkTypePreference));
+          result = F2Link.AppendPartsToLink(result, [createItemIdentifierPart(this, linkTypePreference)]);
       }
       else
       {
-        result = F2Link.AppendPartToLink(result, createItemIdentifierPart(this, linkTypePreference));
+        result = F2Link.AppendPartsToLink(result, [createItemIdentifierPart(this, linkTypePreference)]);
       }
     }
 
@@ -1160,7 +1171,7 @@ export class F2YamlWorkspaceItem
 
       return "{" + renderedProperties.join(", ") + "}";
     }
-    
+
     let header: string = "";
     let contentIndentation: number = initialIndent;
 
@@ -1207,7 +1218,7 @@ export class F2YamlWorkspaceItem
     }
 
     //now render, with indendation and sheeit:
- 
+
     let result = header;
     if (this.YamlRepresentation.IsMapFlowStyle)
     {

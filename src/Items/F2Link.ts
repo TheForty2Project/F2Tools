@@ -1,72 +1,127 @@
+import path from 'path';
 import { InvalidOperationError, ItemParsingError, ItemParsingErrorType } from './BasicItems';
 import { IdString } from './IdString';
 
-export class F2Link {
+export class F2Link
+{
   private readonly filePathParts: readonly string[];
   private readonly yamlPathParts: readonly YamlPathPart[];
+  public readonly isLocalLink: boolean;
 
-  public static readonly Empty: F2Link = new F2Link([], []);
+  public static readonly Empty: F2Link = new F2Link([], [], false);  
 
-  public get FilePathParts(): readonly string[] {
+  public get FilePathParts(): readonly string[]
+  {
     return this.filePathParts;
   }
 
-  public get YamlPathParts(): readonly YamlPathPart[] {
+  public get YamlPathParts(): readonly YamlPathPart[]
+  {
     return this.yamlPathParts;
   }
 
-  public get FilePathString(): string {
+  public get FilePathString(): string
+  {
     return this.filePathParts.join("\\");
   }
 
-  public get YamlPathString(): string { 
+  public get YamlPathString(): string
+  {
     if (this.yamlPathParts.length === 0)
       return "";
 
     return "." + this.yamlPathParts.join(".");
   }
 
-  private constructor(filePathParts: string[], yamlPathParts: YamlPathPart[]) {
+  private constructor(filePathParts: string[], yamlPathParts: YamlPathPart[], isLocalLink: boolean)
+  {
+    if (isLocalLink && filePathParts.length > 0)
+      throw new InvalidOperationError("A local link can't contain file path parts.");
+
     this.filePathParts = Object.freeze([...filePathParts]);
-    this.yamlPathParts = Object.freeze([...yamlPathParts]); 
-  }  
+    this.yamlPathParts = Object.freeze([...yamlPathParts]);
+    
+    this.isLocalLink = isLocalLink;    
+  }
 
   public GetPathLink(): F2Link
   {
-    return new F2Link([...this.filePathParts], []);
+    return new F2Link([...this.filePathParts], [], false);
   }
 
-  public static CreateFromParts(filePathParts: string[], yamlPathParts: YamlPathPart[]): F2Link {
-    return new F2Link(filePathParts, yamlPathParts);
-  }
-
-  public static AppendPartToLink(f2Link: F2Link, part: string | YamlPathPart): F2Link
+  public static CreateFromPath(fsPath: string, workspaceRoot: string = ""): F2Link
   {
-    if (typeof part === "string")
-    { 
-      if (!f2Link.IsPathLink())
-        throw new InvalidOperationError("Can't append a file path part to a non-path link");
-      return new F2Link([...f2Link.filePathParts, part], [])
+    let relativePath = fsPath;
+    if (path.isAbsolute(fsPath))
+    {
+      if (workspaceRoot === "" || !path.isAbsolute(workspaceRoot))
+        throw new InvalidOperationError();
+
+      relativePath = path.relative(workspaceRoot, fsPath);
+
+      if (path.isAbsolute(relativePath))
+        throw new InvalidOperationError();
     }
 
-    return new F2Link([...f2Link.filePathParts], [...f2Link.YamlPathParts, part])
+    var relativePathLc = relativePath.toLowerCase();
+    if (relativePathLc.endsWith(".yml")) relativePath = relativePath.slice(0, -4);
+    else if (relativePathLc.endsWith(".yaml")) relativePath = relativePath.slice(0, -5);
+
+    return new F2Link(relativePath.split(path.sep), [], false);
   }
+
+
+  public static CreateFromParts(filePathParts: string[], yamlPathParts: YamlPathPart[], isLocalLink: boolean): F2Link
+  {
+    return new F2Link(filePathParts, yamlPathParts, isLocalLink);
+  }
+
+
+  public static AppendPartsToLink(f2Link: F2Link, parts: string[] | YamlPathPart[]): F2Link
+  {    
+    if (parts.length === 0)
+      return f2Link;
+        
+    if (typeof parts[0] === "string")
+    {      
+      if (f2Link.YamlPathParts.length > 0)
+        throw new InvalidOperationError("Can't append a file path part to a non-path link");      
+      return new F2Link([...f2Link.filePathParts, ...(parts as string[])], [], false)
+    }
+
+    return new F2Link([...f2Link.filePathParts], [...f2Link.YamlPathParts, ...(parts as YamlPathPart[])], f2Link.isLocalLink)
+  }
+
+
+  // public static AppendPartToLink(f2Link: F2Link, part: string | YamlPathPart): F2Link
+  // {
+  //   if (typeof part === "string")
+  //   {
+  //     if (f2Link.YamlPathParts.length > 0)
+  //       throw new InvalidOperationError("Can't append a file path part to a non-path link");
+  //     return new F2Link([...f2Link.filePathParts, part], [], false)
+  //   }
+
+  //   return new F2Link([...f2Link.filePathParts], [...f2Link.YamlPathParts, part], f2Link.isLocalLink)
+  // }
 
   public IsPathLink(): boolean
   {
-    return this.yamlPathParts.length === 0;
+    return this.yamlPathParts.length === 0 && this.FilePathParts.length > 0;
   }
 
-  public static TryParseStringOrGetError(f2LinkString: string): F2Link | ItemParsingError {
+  public static TryParseStringOrGetError(f2LinkString: string): F2Link | ItemParsingError
+  {
     const invalidFormat = () => new ItemParsingError(ItemParsingErrorType.InvalidF2LinkFormat, f2LinkString);
     const invalidFilePath = (value: string) => new ItemParsingError(ItemParsingErrorType.InvalidF2LinkFilePath, value);
-    const invalidYamlPath = 
-    (value: string) => 
-      new ItemParsingError(ItemParsingErrorType.InvalidF2LinkYamlPath, value);
+    const invalidYamlPath =
+      (value: string) =>
+        new ItemParsingError(ItemParsingErrorType.InvalidF2LinkYamlPath, value);
     const invalidIdentifier = (value: string) => new ItemParsingError(ItemParsingErrorType.InvalidF2LinkIdentifier, value);
     const invalidSummary = (value: string) => new ItemParsingError(ItemParsingErrorType.InvalidF2LinkSummary, value);
 
-    const parseOptionalNumberSuffix = (value: string, index: number): { number: number | undefined; nextIndex: number } | ItemParsingError => {
+    const parseOptionalNumberSuffix = (value: string, index: number): { number: number | undefined; nextIndex: number } | ItemParsingError =>
+    {
       if (index >= value.length || value[index] !== "(")
         return { number: undefined, nextIndex: index };
 
@@ -81,7 +136,8 @@ export class F2Link {
       return { number: Number.parseInt(value.slice(digitsStart, i), 10), nextIndex: i + 1 };
     };
 
-    const parseFilePathParts = (filePathString: string, allowMissingTrailingSlash: boolean): string[] | ItemParsingError => {
+    const parseFilePathParts = (filePathString: string, allowMissingTrailingSlash: boolean): string[] | ItemParsingError =>
+    {
       if (filePathString.length === 0)
         return invalidFilePath(filePathString);
 
@@ -96,14 +152,17 @@ export class F2Link {
 
       const parts: string[] = [];
       let partStart = 0;
-      for (let i = 0; i <= end; i++) {
+      for (let i = 0; i <= end; i++)
+      {
         const currentChar = filePathString[i];
-        if (i === end || currentChar === "\\") {
+        if (i === end || currentChar === "\\")
+        {
           if (i === partStart)
             return invalidFilePath(filePathString);
 
           const part = filePathString.slice(partStart, i);
-          for (let j = 0; j < part.length; j++) {
+          for (let j = 0; j < part.length; j++)
+          {
             const character = part[j];
             if (character < " " || character === "\"" || character === "*" || character === "/" || character === ":" || character === "<" || character === ">" || character === "?" || character === "\\" || character === "|")
               return invalidFilePath(part);
@@ -117,25 +176,30 @@ export class F2Link {
       return parts;
     };
 
-    const parseYamlPathParts = (yamlPathString: string): YamlPathPart[] | ItemParsingError => {
+    const parseYamlPathParts = (yamlPathString: string): YamlPathPart[] | ItemParsingError =>
+    {
       if (yamlPathString.length === 0 || yamlPathString[0] !== ".")
         return invalidYamlPath(yamlPathString);
 
       const parts: YamlPathPart[] = [];
       let i = 0;
-      while (i < yamlPathString.length) {
+      while (i < yamlPathString.length)
+      {
         if (yamlPathString[i] !== ".")
           return invalidYamlPath(yamlPathString);
         i++;
 
-        if (i < yamlPathString.length && yamlPathString[i] === ".") {
+        if (i < yamlPathString.length && yamlPathString[i] === ".")
+        {
           i++;
           if (i >= yamlPathString.length)
             return invalidYamlPath(yamlPathString);
 
-          if (yamlPathString[i] === "{") {
+          if (yamlPathString[i] === "{")
+          {
             const start = ++i;
-            while (i < yamlPathString.length && yamlPathString[i] !== "}") {
+            while (i < yamlPathString.length && yamlPathString[i] !== "}")
+            {
               const character = yamlPathString[i];
               const isDigit = character >= "0" && character <= "9";
               const isUpper = character >= "A" && character <= "Z";
@@ -159,9 +223,11 @@ export class F2Link {
             continue;
           }
 
-          if (yamlPathString[i] === "<") {
+          if (yamlPathString[i] === "<")
+          {
             const start = ++i;
-            while (i < yamlPathString.length && yamlPathString[i] !== ">") {
+            while (i < yamlPathString.length && yamlPathString[i] !== ">")
+            {
               const character = yamlPathString[i];
               const isDigit = character >= "0" && character <= "9";
               const isUpper = character >= "A" && character <= "Z";
@@ -188,14 +254,18 @@ export class F2Link {
             continue;
           }
 
-          if (yamlPathString[i] === "\"") {
+          if (yamlPathString[i] === "\"")
+          {
             i++;
             let summary = "";
             let hasChar = false;
-            while (i < yamlPathString.length) {
+            while (i < yamlPathString.length)
+            {
               const character = yamlPathString[i];
-              if (character === "\"") {
-                if (i + 1 < yamlPathString.length && yamlPathString[i + 1] === "\"") {
+              if (character === "\"")
+              {
+                if (i + 1 < yamlPathString.length && yamlPathString[i + 1] === "\"")
+                {
                   summary += "\"";
                   hasChar = true;
                   i += 2;
@@ -224,7 +294,8 @@ export class F2Link {
           }
 
           const start = i;
-          while (i < yamlPathString.length) {
+          while (i < yamlPathString.length)
+          {
             const character = yamlPathString[i];
             const isDigit = character >= "0" && character <= "9";
             const isUpper = character >= "A" && character <= "Z";
@@ -251,7 +322,8 @@ export class F2Link {
         }
 
         const start = i;
-        while (i < yamlPathString.length) {
+        while (i < yamlPathString.length)
+        {
           const character = yamlPathString[i];
           const isDigit = character >= "0" && character <= "9";
           const isUpper = character >= "A" && character <= "Z";
@@ -281,28 +353,32 @@ export class F2Link {
     if (body.length === 0)
       return invalidFormat();
 
-    if (body[0] === ".") {
+    if (body[0] === ".")
+    {
       const yamlPathParts = parseYamlPathParts(body.slice(1));
-      return yamlPathParts instanceof ItemParsingError ? yamlPathParts : new F2Link([], yamlPathParts);
+      return yamlPathParts instanceof ItemParsingError ? yamlPathParts : new F2Link([], yamlPathParts, true);
     }
 
     const lastBackslashIndex = body.lastIndexOf("\\");
-    if (lastBackslashIndex >= 0 && lastBackslashIndex + 1 < body.length && body[lastBackslashIndex + 1] === ".") {
+    if (lastBackslashIndex >= 0 && lastBackslashIndex + 1 < body.length && body[lastBackslashIndex + 1] === ".")
+    {
       const filePathParts = parseFilePathParts(body.slice(0, lastBackslashIndex + 1), false);
       if (filePathParts instanceof ItemParsingError)
         return filePathParts;
 
       const yamlPathParts = parseYamlPathParts(body.slice(lastBackslashIndex + 1));
-      return yamlPathParts instanceof ItemParsingError ? yamlPathParts : new F2Link(filePathParts, yamlPathParts);
+      return yamlPathParts instanceof ItemParsingError ? yamlPathParts : new F2Link(filePathParts, yamlPathParts, false);
     }
 
     const filePathParts = parseFilePathParts(body, true);
-    return filePathParts instanceof ItemParsingError ? filePathParts : new F2Link(filePathParts, []);
+    return filePathParts instanceof ItemParsingError ? filePathParts : new F2Link(filePathParts, [], false);
   }
 
-  public static ParseFromStringArray(f2LinkStrings: string[]): F2Link[] {
+  public static ParseFromStringArray(f2LinkStrings: string[]): F2Link[]
+  {
     const result: F2Link[] = [];
-    for (let f2LinkString of f2LinkStrings) {
+    for (let f2LinkString of f2LinkStrings)
+    {
       const f2Link = F2Link.TryParseStringOrGetError(f2LinkString);
       if (f2Link instanceof ItemParsingError) throw f2Link;
       result.push(f2Link);
@@ -310,12 +386,13 @@ export class F2Link {
     return result;
   }
 
-  public toString(): string {
+  public toString(): string
+  {
     return "-->" + this.FilePathString + "\\" + this.YamlPathString + "<";
   }
 }
 
-export abstract class YamlPathPart{}
+export abstract class YamlPathPart { }
 
 export class PropertyIdPart extends YamlPathPart
 {
@@ -334,7 +411,7 @@ export class PropertyIdPart extends YamlPathPart
 }
 
 export abstract class ItemIdentiferPart extends YamlPathPart
-{ 
+{
   public readonly NumberSuffix?: string;
   public readonly Value: string;
 
@@ -352,10 +429,12 @@ export abstract class ItemIdentiferPart extends YamlPathPart
   }
 }
 
-export class ItemIdPart extends ItemIdentiferPart {
+export class ItemIdPart extends ItemIdentiferPart
+{
   public ItemId: string;
 
-  constructor(itemId: string, number?: number ) {
+  constructor(itemId: string, number?: number)
+  {
     super(itemId, number);
     this.ItemId = itemId;
   }
@@ -365,7 +444,8 @@ export class ItemIdPart extends ItemIdentiferPart {
   // }
 }
 
-export class InternalIdPart extends ItemIdentiferPart {
+export class InternalIdPart extends ItemIdentiferPart
+{
   public InternalId: string;
 
   constructor(internalId: string, number?: number)
@@ -395,7 +475,8 @@ export class TypeIdPart extends ItemIdentiferPart
   // }
 }
 
-export class SummaryPart extends ItemIdentiferPart {
+export class SummaryPart extends ItemIdentiferPart
+{
   public Summary: string;
 
   constructor(summary: string, number?: number)
