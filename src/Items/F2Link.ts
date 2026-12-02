@@ -1,6 +1,7 @@
 import path from 'path';
 import { InvalidOperationError, ItemParsingError, ItemParsingErrorType } from './BasicItems';
 import { IdString } from './IdString';
+import { Utils } from '../Utils';
 
 export class F2Link
 {
@@ -54,13 +55,7 @@ export class F2Link
     let relativePath = fsPath;
     if (path.isAbsolute(fsPath))
     {
-      if (workspaceRoot === "" || !path.isAbsolute(workspaceRoot))
-        throw new InvalidOperationError();
-
-      relativePath = path.relative(workspaceRoot, fsPath);
-
-      if (path.isAbsolute(relativePath))
-        throw new InvalidOperationError();
+      relativePath = Utils.GetRelativePathIfSubFolderOrThrow(workspaceRoot, fsPath);
     }
 
     var relativePathLc = relativePath.toLowerCase();
@@ -81,7 +76,7 @@ export class F2Link
   {    
     if (parts.length === 0)
       return f2Link;
-        
+
     if (typeof parts[0] === "string")
     {      
       if (f2Link.YamlPathParts.length > 0)

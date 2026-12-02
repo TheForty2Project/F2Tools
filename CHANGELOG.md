@@ -12,6 +12,21 @@ and this project partially adheres to [Semantic Versioning](https://semver.org/s
 
 ---------------
 
+## 3.5.1
+
+### Bugs:
+
+  - Link replacing fixes:
+      -->Documents\Requirements\F2ToolsExtension\..F2LinkUpgrades..ReplaceLinks<
+  - 
+
+
+## 3.5.0
+
+### Features:
+
+  - Link replacing:
+      -->Documents\Requirements\F2ToolsExtension\..F2LinkUpgrades..ReplaceLinks<
 
 ## 3.4.0
 

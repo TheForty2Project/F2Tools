@@ -10,6 +10,7 @@ import * as path from "path";
 import * as fs from 'fs';
 import { Data } from "../Data";
 import { ItemYamlHeaderType } from "./ItemHeader";
+import { Utils } from "../Utils";
 
 //TODO: move this somewhere else
 function removeFrom(text: string, sequence: string): string
@@ -63,10 +64,10 @@ export class FileItemRepository implements IItemRepository
 
   public async getRootWorkspaceItem(): Promise<F2YamlWorkspaceItem>
   {
-    if (this._workspace === undefined)
-      this._workspace = await this.ResolveItemFromFolder(this._workspaceRoot);
+    if (this._workspaceItem === undefined)
+      this._workspaceItem = await this.ResolveItemFromFolder(this._workspaceRoot);
 
-    return this._workspace;
+    return this._workspaceItem;
   }
 
   private _ignorePaths: string[];
@@ -83,19 +84,52 @@ export class FileItemRepository implements IItemRepository
       )
     );
     this._fsWatcher.onDidChange(this.fileChanged, this)
+    this._fsWatcher.onDidCreate(this.fileCreated, this)
+    this._fsWatcher.onDidDelete(this.fileDeleted, this)
     this._ignorePaths = vscode.workspace.getConfiguration(Data.MISC.EXTENSION_NAME).get<string[]>(Data.CONFIG.IGNORE_PATHS, []);
   }
 
   private shouldPathBeIgnored(fsPath: string): boolean
   {
     for (const ignorePath of this._ignorePaths)
-    {
-      const relativePath = path.relative(path.resolve(this._workspaceRoot, ignorePath), fsPath);
-      if (relativePath === "" ||
-        (relativePath !== ".." && !relativePath.startsWith(".." + path.sep) && !path.isAbsolute(relativePath)))
+    {      
+      if (Utils.TryGetRelativePathIfSubFolder(path.resolve(this._workspaceRoot, ignorePath), fsPath))
         return true;
     }
     return false;
+  }
+
+  private _filesCreatedSinceLastLoad: Set<string> = new Set<string>();
+
+  private async fileDeleted(uri: vscode.Uri)
+  {
+    this._filesCreatedSinceLastLoad.delete(uri.fsPath);
+    const wsRelativePath = Utils.GetRelativePathIfSubFolderOrThrow(this._workspaceRoot, uri.fsPath);
+    const removeItem = (parent: F2YamlWorkspaceItem): boolean =>
+    {
+      for (const child of parent.Children.Items)
+      {
+        if (child.YamlRepresentation.WSRelativePath === wsRelativePath)
+          return parent.Children.Remove(child);
+        if (removeItem(child))
+          return true;
+      }
+      return false;
+    };
+
+    if (removeItem(await this.getRootWorkspaceItem()))
+      OutputChannelLogger.logDebug("Removed Item corresponding to path: " + uri.fsPath);
+    else
+      OutputChannelLogger.logDebug("Couldn't find the Item corresponding to path: " + uri.fsPath);
+  }
+
+  private fileCreated(uri: vscode.Uri)
+  {
+    if (this.shouldPathBeIgnored(uri.fsPath))
+      return;
+
+    this._filesCreatedSinceLastLoad.add(uri.fsPath);
+    OutputChannelLogger.logDebug("File marked to be added: " + uri.fsPath);
   }
 
   private fileChanged(uri: vscode.Uri)
@@ -113,11 +147,14 @@ export class FileItemRepository implements IItemRepository
       return undefined;
     }
 
+    if (this._filesCreatedSinceLastLoad.has(uri.fsPath))
+      return;
+
     if (this.shouldPathBeIgnored(uri.fsPath))
       return;
 
     let wsRelativePath = path.relative(this._workspaceRoot, uri.fsPath);
-    const foundItem = findItemWithPathRecursive(this._workspace!);
+    const foundItem = findItemWithPathRecursive(this._workspaceItem!);
     if (foundItem)
     {
       foundItem.YamlRepresentation.NeedsReload = true;
@@ -143,8 +180,61 @@ export class FileItemRepository implements IItemRepository
   //    - Item identification in Where:
   //      - IsDescendantOf(item: IF2YamlWorkspaceItem)  
 
-  private _workspace?: F2YamlWorkspaceItem;
+  private _workspaceItem?: F2YamlWorkspaceItem;
   private _fsWatcher: vscode.FileSystemWatcher;
+
+  async loadNewlyCreatedFiles()
+  {
+    if (this._filesCreatedSinceLastLoad.size === 0)
+      return;
+
+    const workspace = await this.getRootWorkspaceItem();
+    const folders = new Map<string, F2YamlWorkspaceItem>();
+    const files = new Set<string>();
+    const indexFolder = (folder: F2YamlWorkspaceItem): void =>
+    {
+      folders.set(path.normalize(folder.YamlRepresentation.WSRelativePath), folder);
+      for (const child of folder.Children.Items)
+      {
+        if (child.YamlRepresentation.RepresentationType === ItemRepresentationType.Folder)
+          indexFolder(child);
+        else if (child.YamlRepresentation.RepresentationType === ItemRepresentationType.File)
+          files.add(path.normalize(child.YamlRepresentation.WSRelativePath));
+      }
+    };
+    indexFolder(workspace);
+
+    const getOrCreateFolder = (relativePath: string): F2YamlWorkspaceItem =>
+    {
+      const existing = folders.get(relativePath);
+      if (existing)
+        return existing;
+
+      const parent = getOrCreateFolder(path.dirname(relativePath));
+      const folder = new Folder();
+      const name = path.parse(relativePath).name;
+      folder.SetPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.ID, IdString.GenerateFromString(name).Value);
+      folder.SetPropertyValue(Data.SYSTEM_CLASSES.STANDARDITEM.SUMMARY, name);
+      folder.YamlRepresentation.WSRelativePath = relativePath;
+      folder.YamlRepresentation.RepresentationType = ItemRepresentationType.Folder;
+      parent.Children.Add(folder);
+      folders.set(relativePath, folder);
+      return folder;
+    };
+
+    for (const relativePath of new Set([...this._filesCreatedSinceLastLoad].map(fullPath => Utils.GetRelativePathIfSubFolderOrThrow(this._workspaceRoot, fullPath))))
+    {
+      if (files.has(relativePath))
+        continue;
+
+      const folder = getOrCreateFolder(path.dirname(relativePath));
+      const item = await this.ResolveItemFromFile(path.join(this._workspaceRoot, relativePath));
+      if (item)
+        folder.Children.Add(item);
+    }
+
+    this._filesCreatedSinceLastLoad.clear();
+  }
 
   async tryGetFileItem(filePathLink: F2Link): Promise<F2YamlWorkspaceItem | undefined>
   {
@@ -183,6 +273,7 @@ export class FileItemRepository implements IItemRepository
     if (filePathLink.FilePathParts.length === 0)
       return;
 
+    await this.loadNewlyCreatedFiles();
 
     let fileOrFolder: F2YamlWorkspaceItem | undefined = (await this.getRootWorkspaceItem()).TryGetValue(filePathLink) as F2YamlWorkspaceItem | undefined;
 
@@ -236,7 +327,9 @@ export class FileItemRepository implements IItemRepository
 
     if (deepestItemWithHeader && deepestItem)
     {
-      while (deepestItem.Header.HeaderType === ItemYamlHeaderType.None)
+      while (
+        deepestItem.YamlRepresentation.RepresentationType === ItemRepresentationType.Node 
+        && deepestItem.Header.HeaderType === ItemYamlHeaderType.None)
       {
         if (deepestItem.BelongsToItem)
           deepestItem = deepestItem.BelongsToItem;
@@ -258,7 +351,6 @@ export class FileItemRepository implements IItemRepository
       throw new Error("Can't re-load file/folder - did the file get deleted?: " + f2LinkToFile);
 
     return fileItem.TryGetValue(F2Link.CreateFromParts([], [...link.YamlPathParts], link.isLocalLink)) as F2YamlWorkspaceItem | undefined;
-
   }
 
   save(link: F2Link, item: F2YamlWorkspaceItem): Promise<void>

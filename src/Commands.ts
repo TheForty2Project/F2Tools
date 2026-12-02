@@ -12,10 +12,9 @@ import { Data } from "./Data";
 import { CSVOperations } from "./CSV-Operations";
 import { QueryExecution } from "./QueryExecution";
 import path from "path";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { F2Link, YamlPathPart } from "./Items/F2Link";
 import { IItemManager } from "./Items/ItemManager";
-import { QueryDescripton } from "./Items/QueryDescripton";
 import { F2YamlWorkspaceItem, InvalidOperationError, ItemRepresentationType, LinkTypePreference } from "./Items/BasicItems";
 
 
@@ -61,9 +60,9 @@ export class LinkReplacer
   {
     const itemInQuestion = await this.getItemUnderTheCursor();
 
-    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType !== ItemRepresentationType.Node)
+    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType === ItemRepresentationType.Folder)
     {
-      Message.err("Can't find a (non-file) Item under the current cursor position.");
+      Message.err("Can't find an Item under the current cursor position.");
       return;
     }
 
@@ -77,7 +76,13 @@ export class LinkReplacer
 
     for (const linkInfo of this._foundLinks)
     {
-      let newLinkText: string = F2Link.AppendPartsToLink(newLinkToItem, linkInfo.yamlPathPartsInsideItem).toString();
+      let newLinkText: string = F2Link.AppendPartsToLink(newLinkToItem, linkInfo.yamlPathPartsInsideItem).toString();      
+
+      if (!existsSync(linkInfo.filePath))
+      {
+        OutputChannelLogger.logWarning("Can't find file " + linkInfo.filePath + " containing link: " + linkInfo.linkText)
+        continue;
+      }
       const document = await vscode.workspace.openTextDocument(vscode.Uri.file(linkInfo.filePath));
       const offset = document.getText().indexOf(linkInfo.linkText);
       if (offset === -1)
@@ -99,9 +104,9 @@ export class LinkReplacer
   {
     let itemInQuestion = await this.getItemUnderTheCursor();
 
-    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType !== ItemRepresentationType.Node)
+    if (!itemInQuestion || itemInQuestion.YamlRepresentation.RepresentationType === ItemRepresentationType.Folder)
     {
-      Message.err("Can't find a (non-file) Item under the current cursor position.");
+      Message.err("Can't find an Item under the current cursor position.");
       return;
     }
 

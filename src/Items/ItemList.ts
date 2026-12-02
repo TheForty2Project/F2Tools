@@ -37,7 +37,7 @@ export class ItemList implements Iterable<ItemOrF2Link> {
 
   public removeAt(index: number)
   {    
-    const removedElement = this.items.splice(index);
+    const [removedElement] = this.items.splice(index, 1);
     if (removedElement instanceof F2YamlWorkspaceItem)
       removedElement.SetParentItemAndProperty(this.PartOfItem, this.PropertyId);
   }
